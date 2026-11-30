@@ -90,5 +90,5 @@ func TestPostInvalidJSON(t *testing.T) {
 	body, err := io.ReadAll(resp.Body)
 	assert.NoError(t, err)
 	assert.NotNil(t, body)
-	assert.Equal(t, 502, resp.StatusCode)
+	assert.Equal(t, http.StatusBadRequest, resp.StatusCode)
 }
