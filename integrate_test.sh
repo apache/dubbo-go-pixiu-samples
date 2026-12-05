@@ -236,6 +236,187 @@ if [[ "$P_DIR" == "$SAMPLES_ROOT/dubbogo/simple/traffic" ]]; then
   exit 0
 fi
 
+if [[ "$P_DIR" == "$SAMPLES_ROOT/admin/http-to-dubbo" ]]; then
+  RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pixiu-admin-integration.XXXXXX")
+  ETCD_PID=
+  SERVER_PID=
+  ADMIN_PID=
+  PIXIU_PID=
+  SERVER_BIN="$RUN_DIR/dubbo-provider"
+  ADMIN_BIN="$RUN_DIR/pixiu-admin"
+  GATEWAY_BIN="$RUN_DIR/dubbo-go-pixiu"
+  DOCKER_STARTED=0
+
+  admin_process_running() {
+    local state
+    kill -0 "$1" 2>/dev/null || return 1
+    state=$(ps -p "$1" -o stat= 2>/dev/null) || return 1
+    [[ "$state" != *Z* ]]
+  }
+
+  admin_stop_process() {
+    local pid=$1 expected=$2 actual
+    [[ -n "$pid" ]] || return 0
+    kill -0 "$pid" 2>/dev/null || return 0
+    actual=$(ps -p "$pid" -o command= 2>/dev/null || true)
+    case "$actual" in
+      "$expected"*) kill "$pid" 2>/dev/null || true ;;
+      *) echo "Refusing to stop non-owned PID $pid ($actual)" >&2; return 1 ;;
+    esac
+    for _ in $(seq 1 40); do
+      admin_process_running "$pid" || break
+      sleep 0.25
+    done
+    if admin_process_running "$pid"; then
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
+    wait "$pid" 2>/dev/null || true
+  }
+
+  admin_wait_tcp() {
+    local host=$1 port=$2 name=$3
+    for _ in $(seq 1 60); do
+      if python3 - "$host" "$port" <<'PY' >/dev/null 2>&1; then
+import socket, sys
+s = socket.socket()
+s.settimeout(0.5)
+try:
+    s.connect((sys.argv[1], int(sys.argv[2])))
+    sys.exit(0)
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+PY
+        return 0
+      fi
+      sleep 0.5
+    done
+    echo "Timed out waiting for $name on $host:$port" >&2
+    return 1
+  }
+
+  cleanup_admin_sample() {
+    local result=$?
+    trap - EXIT INT TERM
+    set +e
+    admin_stop_process "$PIXIU_PID" "$GATEWAY_BIN" || result=1
+    admin_stop_process "$ADMIN_PID" "$ADMIN_BIN" || result=1
+    admin_stop_process "$SERVER_PID" "$SERVER_BIN" || result=1
+    if [[ -n "$ETCD_PID" ]]; then
+      kill "$ETCD_PID" 2>/dev/null || true
+      wait "$ETCD_PID" 2>/dev/null || true
+    fi
+    if [[ "$DOCKER_STARTED" == "1" ]]; then
+      docker compose -f "$P_DIR/docker/docker-compose.yml" down -v --remove-orphans >/dev/null || result=1
+    fi
+    if [[ $result -ne 0 ]]; then
+      rm -f "$SERVER_BIN" "$ADMIN_BIN" "$GATEWAY_BIN"
+      echo "Admin integration failed; logs retained at $RUN_DIR" >&2
+      for log_file in "$RUN_DIR"/*.log; do
+        [[ -f "$log_file" ]] || continue
+        echo "=== $log_file (tail) ===" >&2
+        tail -n 60 "$log_file" >&2 || true
+      done
+    else
+      rm -rf "$RUN_DIR"
+    fi
+    exit "$result"
+  }
+  trap cleanup_admin_sample EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  MYSQL_HOST=${ADMIN_MYSQL_HOST:-127.0.0.1}
+  MYSQL_PORT=${ADMIN_MYSQL_PORT:-3306}
+  MYSQL_USER=${ADMIN_MYSQL_USER:-root}
+  MYSQL_PASSWORD=${ADMIN_MYSQL_PASSWORD-root_password}
+  MYSQL_DB=${ADMIN_MYSQL_DB:-pixiu}
+
+  if [[ "${ADMIN_SKIP_DOCKER:-0}" == "1" ]]; then
+    if ! curl -fsS http://127.0.0.1:2379/health >/dev/null 2>&1; then
+      etcd --name admin-it-etcd --data-dir "$RUN_DIR/etcd-data" \
+        --listen-client-urls http://127.0.0.1:2379 \
+        --advertise-client-urls http://127.0.0.1:2379 \
+        --listen-peer-urls http://127.0.0.1:2380 \
+        --initial-advertise-peer-urls http://127.0.0.1:2380 \
+        --initial-cluster admin-it-etcd=http://127.0.0.1:2380 \
+        >"$RUN_DIR/etcd.log" 2>&1 &
+      ETCD_PID=$!
+      admin_wait_tcp 127.0.0.1 2379 "etcd"
+    fi
+  else
+    echo "> Starting etcd and MySQL via docker/docker-compose.yml"
+    docker compose -f "$P_DIR/docker/docker-compose.yml" up -d
+    DOCKER_STARTED=1
+    bash "$P_DIR/docker/docker-health-check.sh"
+  fi
+
+  echo "> Building Dubbo provider, Pixiu Admin, and Pixiu Gateway ($PIXIU_SHA)"
+  (cd "$SAMPLES_ROOT" && go build -o "$SERVER_BIN" ./admin/http-to-dubbo/server/app)
+  (cd "$PIXIU_DIR" && go build -o "$ADMIN_BIN" ./cmd/admin)
+  (cd "$PIXIU_DIR" && go build -o "$GATEWAY_BIN" ./cmd/pixiu)
+
+  cat > "$RUN_DIR/admin_config.yaml" <<EOF
+server:
+  address: 127.0.0.1:8081
+etcd:
+  address: 127.0.0.1:2379
+  path: /pixiu/config/api
+mysql:
+  username: ${MYSQL_USER}
+  password: '${MYSQL_PASSWORD}'
+  host: ${MYSQL_HOST}
+  port: ${MYSQL_PORT}
+  dbname: ${MYSQL_DB}
+zap:
+  level: 'info'
+  format: 'console'
+  prefix: '[DUBBOGO-PIXIU-ADMIN]'
+  director: '${RUN_DIR}/log'
+  show-line: true
+  encode-level: 'LowercaseLevelEncoder'
+  stacktrace-key: 'stacktrace'
+  log-in-console: true
+system:
+  env: 'public'
+  addr: 8081
+  db-type: 'mysql'
+EOF
+
+  (cd "$PIXIU_DIR" && exec "$ADMIN_BIN" -c "$RUN_DIR/admin_config.yaml" -a "$RUN_DIR/admin_config.yaml") >"$RUN_DIR/admin.log" 2>&1 &
+  ADMIN_PID=$!
+  admin_wait_tcp 127.0.0.1 8081 "pixiu-admin"
+
+  python3 - <<'PY'
+import json, urllib.parse, urllib.request
+base = "http://127.0.0.1:8081"
+def req(method, path, body=None, headers=None):
+    r = urllib.request.Request(base + path, data=body, headers=headers or {}, method=method)
+    with urllib.request.urlopen(r, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+login = req("POST", "/login", urllib.parse.urlencode({"username": "admin", "password": "pixiuadmin"}).encode(), {"Content-Type": "application/x-www-form-urlencoded"})
+assert login["code"] == "10001", login
+token = login["data"]["token"]
+base_info = req("GET", "/config/api/base", headers={"token": token})
+if base_info.get("code") != "10001" or not str(base_info.get("data", "")).strip():
+    res = req("POST", "/config/api/base/", urllib.parse.urlencode({"content": "name: pixiu\ndescription: CI integration\n"}).encode(), {"token": token, "Content-Type": "application/x-www-form-urlencoded"})
+    assert res["code"] == "10001", res
+PY
+
+  DUBBO_PORT=20000 DUBBO_ETCD_ADDRESS=127.0.0.1:2379 "$SERVER_BIN" >"$RUN_DIR/provider.log" 2>&1 &
+  SERVER_PID=$!
+  admin_wait_tcp 127.0.0.1 20000 "dubbo-provider"
+
+  (cd "$PIXIU_DIR" && exec "$GATEWAY_BIN" gateway start -c "$P_DIR/pixiu/conf.yaml") >"$RUN_DIR/pixiu.log" 2>&1 &
+  PIXIU_PID=$!
+  admin_wait_tcp 127.0.0.1 8888 "dubbo-go-pixiu"
+
+  echo "> Running go test -count=1 -tags '$TEST_TAGS' -run '$TEST_RUN' ./admin/http-to-dubbo/test/..."
+  (cd "$SAMPLES_ROOT" && go test -count=1 -tags "$TEST_TAGS" -run "$TEST_RUN" -v ./admin/http-to-dubbo/test/...)
+  exit 0
+fi
+
 RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pixiu-samples-integration.XXXXXX")
 BASE_DIR="$RUN_DIR/dist"
 GOOS=$(go env GOOS)
