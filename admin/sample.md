@@ -1,1 +1,3 @@
-please refer to https://www.yuque.com/docs/share/6e9de027-0548-45a1-a64c-d97529f5f5cc?# 《Pixiu Admin 》
+# Pixiu Admin Samples
+
+* [HTTP -> Dubbo Generic Invocation with Pixiu Admin](http-to-dubbo/README.md) ([中文](http-to-dubbo/README_CN.md))
