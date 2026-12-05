@@ -188,7 +188,7 @@ services:
           echo 'Waiting for etcd...'
           sleep 2
         done &&
-        go run ./admin/http-to-dubbo/provider
+        go run ./admin/http-to-dubbo/server/app
       "
     depends_on:
       etcd:

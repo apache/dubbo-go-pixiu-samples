@@ -22,7 +22,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SAMPLES_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-PIXIU_REPO_DIR="${PIXIU_REPO_DIR:-$(cd "${SAMPLES_ROOT}/.." && pwd)/dubbo-go-pixiu}"
+PIXIU_REPO_DIR="${PIXIU_REPO_DIR:-${PIXIU_DIR:-$(cd "${SAMPLES_ROOT}/.." && pwd)/dubbo-go-pixiu}}"
 
 MODE="verify"
 SEED_ROUTE="1"
@@ -238,12 +238,12 @@ system:
 EOF
 
 sed "s/127.0.0.1:2379/127.0.0.1:${ETCD_PORT}/g; s/port: 8888/port: ${PIXIU_PORT}/g" \
-  "${SCRIPT_DIR}/pixiu-local.yaml" > "${WORK_DIR}/pixiu.yaml"
+  "${SCRIPT_DIR}/pixiu/conf.yaml" > "${WORK_DIR}/pixiu.yaml"
 
 echo "[3/7] Building demo Dubbo provider, Admin backend, and Pixiu gateway..."
 (
   cd "$SAMPLES_ROOT"
-  go build -o "${WORK_DIR}/dubbo-provider" ./admin/http-to-dubbo/provider
+  go build -o "${WORK_DIR}/dubbo-provider" ./admin/http-to-dubbo/server/app
 )
 (
   cd "$PIXIU_REPO_DIR"
