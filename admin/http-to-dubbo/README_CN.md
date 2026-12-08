@@ -34,7 +34,7 @@ PIXIU_DIR=../dubbo-go-pixiu ./integrate_test.sh admin/http-to-dubbo
 
 ---
 
-## 方式二：本地一键脚本（`demo.sh`，直接复用本地 `etcd` + `mysql`）
+## 方式二：本地一键脚本（`demo.sh`，本地 `etcd` + `mysql`）
 
 ```bash
 # 自动化端到端校验

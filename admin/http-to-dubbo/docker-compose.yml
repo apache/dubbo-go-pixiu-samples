@@ -103,7 +103,10 @@ services:
       - "8081:8081"
     command: >
       sh -c "
-        curl -sS http://pixiu_admin_etcd:2379/health || exit 1 &&
+        until curl -fsS --max-time 2 http://pixiu_admin_etcd:2379/health >/dev/null 2>&1; do
+          echo 'Waiting for etcd...'
+          sleep 2
+        done &&
         go run ./cmd/admin/admin.go -c ./configs/admin_docker_config.yaml -a ./configs/admin_docker_config.yaml
       "
     environment:
@@ -184,7 +187,7 @@ services:
       - DUBBO_VERSION=1.0.0
     command: >
       sh -c "
-        until nc -z pixiu_admin_etcd 2379; do
+        until curl -fsS --max-time 2 http://pixiu_admin_etcd:2379/health >/dev/null 2>&1; do
           echo 'Waiting for etcd...'
           sleep 2
         done &&

@@ -44,9 +44,10 @@ for arg in "$@"; do
       cat <<'EOF'
 Usage: ./admin/http-to-dubbo/demo.sh [OPTIONS]
 
-Starts etcd (if not running), initializes demo MySQL tables, launches the
-Dubbo Provider from dubbo-go-pixiu-samples, and launches Pixiu Admin + Pixiu
-Gateway from PIXIU_REPO_DIR (default: ../dubbo-go-pixiu), then exercises the
+Starts an isolated temporary etcd instance (unless REUSE_EXISTING_ETCD=1),
+initializes demo MySQL tables, launches the Dubbo Provider from
+dubbo-go-pixiu-samples, and launches Pixiu Admin + Pixiu Gateway from
+PIXIU_REPO_DIR (default: ../dubbo-go-pixiu), then exercises the
 AdminRouteBinding lifecycle and verifies a real HTTP -> Dubbo call.
 
 Options:
@@ -66,7 +67,9 @@ Environment overrides:
   MYSQL_USER            MySQL user (default: root)
   MYSQL_PASSWORD        MySQL password (default: empty)
   MYSQL_DB              Demo database name (default: pixiu_http_dubbo_demo)
-  ETCD_PORT             etcd client port (default: 2379)
+  ETCD_PORT             etcd client port (default: ephemeral free port, or 2379 with REUSE_EXISTING_ETCD=1)
+  REUSE_EXISTING_ETCD   Set to 1 to reuse an existing etcd at 127.0.0.1:ETCD_PORT (default: 0)
+  ALLOW_OVERWRITE_ROUTE Set to 1 to allow overwriting an existing 'user-get' route (default: 0)
   ADMIN_PORT            Pixiu Admin HTTP port (default: 8081)
   PIXIU_PORT            Pixiu Gateway HTTP port (default: 8888)
   DUBBO_PORT            Dubbo Provider port (default: 20000)
@@ -93,8 +96,10 @@ MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_USER="${MYSQL_USER:-root}"
 MYSQL_PASSWORD="${MYSQL_PASSWORD:-}"
 MYSQL_DB="${MYSQL_DB:-pixiu_http_dubbo_demo}"
-ETCD_PORT="${ETCD_PORT:-2379}"
-ETCD_PEER_PORT="${ETCD_PEER_PORT:-2380}"
+REUSE_EXISTING_ETCD="${REUSE_EXISTING_ETCD:-0}"
+ALLOW_OVERWRITE_ROUTE="${ALLOW_OVERWRITE_ROUTE:-0}"
+ETCD_PORT="${ETCD_PORT:-}"
+ETCD_PEER_PORT="${ETCD_PEER_PORT:-}"
 ADMIN_PORT="${ADMIN_PORT:-8081}"
 PIXIU_PORT="${PIXIU_PORT:-8888}"
 DUBBO_PORT="${DUBBO_PORT:-20000}"
@@ -189,14 +194,34 @@ else
   echo "Warning: mysql CLI not found; assuming '${MYSQL_DB}' schema already exists." >&2
 fi
 
-if curl -fsS "http://127.0.0.1:${ETCD_PORT}/health" >/dev/null 2>&1; then
-  echo "[2/7] Reusing running etcd at 127.0.0.1:${ETCD_PORT}..."
-else
-  if ! command -v etcd >/dev/null 2>&1; then
-    echo "etcd is not running on 127.0.0.1:${ETCD_PORT} and 'etcd' binary was not found." >&2
+if [ "$REUSE_EXISTING_ETCD" = "1" ]; then
+  ETCD_PORT="${ETCD_PORT:-2379}"
+  if ! curl -fsS --max-time 2 "http://127.0.0.1:${ETCD_PORT}/health" >/dev/null 2>&1; then
+    echo "REUSE_EXISTING_ETCD=1 was set, but no healthy etcd was found at 127.0.0.1:${ETCD_PORT}." >&2
     exit 1
   fi
-  echo "[2/7] Starting temporary local etcd on 127.0.0.1:${ETCD_PORT}..."
+  echo "[2/7] Reusing existing etcd at 127.0.0.1:${ETCD_PORT}..."
+else
+  if ! command -v etcd >/dev/null 2>&1; then
+    echo "'etcd' binary was not found. Install etcd for an isolated demo instance, or set REUSE_EXISTING_ETCD=1 to reuse a running etcd." >&2
+    exit 1
+  fi
+  if [ -z "$ETCD_PORT" ] || [ -z "$ETCD_PEER_PORT" ]; then
+    read -r FREE_CLIENT_PORT FREE_PEER_PORT < <(python3 - <<'PY'
+import socket
+s1 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s1.bind(("127.0.0.1", 0))
+s2 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s2.bind(("127.0.0.1", 0))
+print(s1.getsockname()[1], s2.getsockname()[1])
+s1.close()
+s2.close()
+PY
+)
+    ETCD_PORT="${ETCD_PORT:-$FREE_CLIENT_PORT}"
+    ETCD_PEER_PORT="${ETCD_PEER_PORT:-$FREE_PEER_PORT}"
+  fi
+  echo "[2/7] Starting isolated temporary etcd on 127.0.0.1:${ETCD_PORT}..."
   etcd \
     --name demo-etcd \
     --data-dir "${WORK_DIR}/etcd-data" \
@@ -327,10 +352,10 @@ fi
 
 if [ "$SEED_ROUTE" = "1" ]; then
   echo "[7/7] Running AdminRouteBinding lifecycle & HTTP -> Dubbo verification..."
-  python3 - "$ADMIN_PORT" "$TOKEN" "${SCRIPT_DIR}/route-binding.yaml" <<'PY'
+  python3 - "$ADMIN_PORT" "$TOKEN" "${SCRIPT_DIR}/route-binding.yaml" "$ALLOW_OVERWRITE_ROUTE" <<'PY'
 import json, sys, urllib.request
 
-admin_port, token, route_yaml_path = sys.argv[1:4]
+admin_port, token, route_yaml_path, allow_overwrite = sys.argv[1:5]
 base = f"http://127.0.0.1:{admin_port}"
 auth_headers = {"token": token}
 
@@ -359,6 +384,12 @@ except Exception:
     pass
 
 if detail_code == "10001":
+    if allow_overwrite != "1":
+        raise SystemExit(
+            "Refusing to overwrite existing route 'user-get' in etcd. "
+            "Run without REUSE_EXISTING_ETCD=1 for an isolated temporary etcd, "
+            "or set ALLOW_OVERWRITE_ROUTE=1 to allow overwriting."
+        )
     save_resp = request("PUT", "/config/api/route?name=user-get", route_yaml, {**auth_headers, "Content-Type": "application/yaml"})
 else:
     save_resp = request("POST", "/config/api/route", route_yaml, {**auth_headers, "Content-Type": "application/yaml"})
