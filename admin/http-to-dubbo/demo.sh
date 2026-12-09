@@ -376,17 +376,23 @@ assert validate_resp.get("code") == "10001" and validate_resp["data"]["valid"], 
 preview_resp = request("POST", "/config/api/route/preview", route_yaml, {**auth_headers, "Content-Type": "application/yaml"})
 assert preview_resp.get("code") == "10001" and "/api/v1/users/:id" in preview_resp["data"]["yaml"], f"preview failed: {preview_resp}"
 
-detail_code = None
-try:
-    detail_resp = request("GET", "/config/api/route/detail?name=user-get", headers=auth_headers)
-    detail_code = detail_resp.get("code")
-except Exception:
-    pass
+status_resp = request("GET", "/config/api/route/status?name=user-get", headers=auth_headers)
+status_code = status_resp.get("code")
+if status_code == "10001":
+    status_data = status_resp.get("data") or {}
+    draft_exists = bool(status_data.get("draftExists"))
+    published_exists = bool(status_data.get("publishedExists"))
+elif status_code == "10002" and "not found" in str(status_resp.get("data", "")).lower():
+    draft_exists = False
+    published_exists = False
+else:
+    raise SystemExit(f"Failed to check existing route 'user-get' status: {status_resp}")
 
-if detail_code == "10001":
+if draft_exists or published_exists:
     if allow_overwrite != "1":
         raise SystemExit(
-            "Refusing to overwrite existing route 'user-get' in etcd. "
+            f"Refusing to overwrite existing route 'user-get' in etcd "
+            f"(draftExists={draft_exists}, publishedExists={published_exists}). "
             "Run without REUSE_EXISTING_ETCD=1 for an isolated temporary etcd, "
             "or set ALLOW_OVERWRITE_ROUTE=1 to allow overwriting."
         )

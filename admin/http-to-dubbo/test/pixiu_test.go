@@ -98,17 +98,48 @@ func TestAdminHTTPToDubboEndToEnd(t *testing.T) {
 	authHeaders := map[string]string{"token": loginData.Token}
 	yamlHeaders := map[string]string{"token": loginData.Token, "Content-Type": "application/yaml"}
 
-	xdsResp := adminDo(t, client, http.MethodGet, adminBase+"/config/api/xds/status", nil, authHeaders)
-	require.Equal(t, "10001", xdsResp.Code)
-	var xdsStatus struct {
-		Listening bool `json:"listening"`
-		Ready     bool `json:"ready"`
-		Degraded  bool `json:"degraded"`
-	}
-	require.NoError(t, json.Unmarshal(xdsResp.Data, &xdsStatus))
-	require.True(t, xdsStatus.Listening)
-	require.True(t, xdsStatus.Ready)
-	require.False(t, xdsStatus.Degraded)
+	var lastXDSStatus string
+	require.Eventually(t, func() bool {
+		req, reqErr := http.NewRequest(http.MethodGet, adminBase+"/config/api/xds/status", nil)
+		if reqErr != nil {
+			lastXDSStatus = reqErr.Error()
+			return false
+		}
+		for k, v := range authHeaders {
+			req.Header.Set(k, v)
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			lastXDSStatus = doErr.Error()
+			return false
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			lastXDSStatus = readErr.Error()
+			return false
+		}
+		lastXDSStatus = string(raw)
+		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+		var envelope adminAPIEnvelope
+		if unmarshalErr := json.Unmarshal(raw, &envelope); unmarshalErr != nil {
+			return false
+		}
+		if envelope.Code != "10001" {
+			return false
+		}
+		var xdsStatus struct {
+			Listening bool `json:"listening"`
+			Ready     bool `json:"ready"`
+			Degraded  bool `json:"degraded"`
+		}
+		if unmarshalErr := json.Unmarshal(envelope.Data, &xdsStatus); unmarshalErr != nil {
+			return false
+		}
+		return xdsStatus.Listening && xdsStatus.Ready && !xdsStatus.Degraded
+	}, 20*time.Second, 500*time.Millisecond, "xDS status never became listening, ready, and non-degraded; last status=%s", lastXDSStatus)
 
 	validateResp := adminDo(t, client, http.MethodPost, adminBase+"/config/api/route/validate", routeYAML, yamlHeaders)
 	require.Equal(t, "10001", validateResp.Code, "validate failed: %s", string(validateResp.Data))
