@@ -48,6 +48,8 @@ array=(
   # ai
   "ai/kvcache/mock"
   "auth/saml"
+  # admin
+  "admin/http-to-dubbo"
 )
 
 for t in "${array[@]}"; do
