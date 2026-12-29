@@ -83,7 +83,7 @@ func TestPost(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.Equal(t, 200, resp.StatusCode)
 	s, _ := io.ReadAll(resp.Body)
-	assert.Equal(t, "{\"age\":99,\"code\":4,\"iD\":\"0003\",\"name\":\"dubbogo2\"}", string(s))
+	assert.Equal(t, "{\"age\":99,\"code\":4,\"iD\":\"0003\",\"name\":\"dubbogo2\",\"time\":null}", string(s))
 }
 
 func TestFindTraces(t *testing.T) {
