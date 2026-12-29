@@ -41,7 +41,7 @@ func TestPost(t *testing.T) {
 	assert.NotNil(t, resp)
 	assert.Equal(t, 200, resp.StatusCode)
 	s, _ := io.ReadAll(resp.Body)
-	assert.Equal(t, "{\"age\":99,\"code\":3,\"iD\":\"0003\",\"name\":\"dubbogo\"}", string(s))
+	assert.Equal(t, "{\"age\":99,\"code\":3,\"iD\":\"0003\",\"name\":\"dubbogo\",\"time\":null}", string(s))
 }
 
 func TestPut1(t *testing.T) {
